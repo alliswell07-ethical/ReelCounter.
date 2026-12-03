@@ -2,12 +2,17 @@ package com.reelcounter.app;
 
 import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.app.usage.UsageStats;
+import android.app.usage.UsageStatsManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.BlurMaskFilter;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
+import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.RadialGradient;
 import android.graphics.RectF;
@@ -16,164 +21,256 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
-import android.provider.Settings;
-import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewOutlineProvider;
 import android.view.animation.DecelerateInterpolator;
-import android.view.animation.AccelerateDecelerateInterpolator;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
+
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
 
 public class MainActivity extends Activity {
     static final int CREAM = 0xFFF2F0EA;
     static final int BG = 0xFF18181E;
     static final int RED = 0xFFFF0000;
     static final int MUTED = 0x99F2F0EA;
+    static final int TITLE = 0xEBF2F0EA;
 
-    private float dens, s;
+    private float dens;
+    private FrameLayout page, c1, appsCard;
     private CircleView circle;
     private ChartView chart;
     private PeakView peak;
-    private TextView tag, line, setup;
-    private FrameLayout page, c1;
+    private TextView tag, line, appsHint;
+    private LinearLayout appsRow;
     private int shownCount = 0;
 
-    private float u() { return s * dens; }
-
-    static int ca(int color, float k) {
-        return (((int) (Color.alpha(color) * k)) << 24) | (color & 0xFFFFFF);
-    }
-
-    private int px(float m) { return Math.round(m * s * dens); }
+    private int dp(float v) { return Math.round(v * dens); }
 
     private Typeface wt(int w) {
         if (Build.VERSION.SDK_INT >= 28) return Typeface.create(Typeface.DEFAULT, w, false);
         return w >= 600 ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT;
     }
 
-    private TextView tv(String t, float size, int color, int weight) {
+    static int ca(int color, float k) {
+        return (((int) (Color.alpha(color) * k)) << 24) | (color & 0xFFFFFF);
+    }
+
+    private TextView tv(String t, float sizeDp, int color, int weight) {
         TextView v = new TextView(this);
         v.setText(t);
-        v.setTextSize(TypedValue.COMPLEX_UNIT_PX, size * u());
+        v.setTextSize(TypedValue.COMPLEX_UNIT_PX, sizeDp * dens);
         v.setTextColor(color);
         v.setTypeface(wt(weight));
         v.setIncludeFontPadding(false);
         return v;
     }
 
-    private void put(FrameLayout p, View v, float l, float t, float w, float h) {
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                w < 0 ? -2 : px(w), h < 0 ? -2 : px(h));
-        lp.leftMargin = px(l);
-        lp.topMargin = px(t);
-        p.addView(v, lp);
-    }
-
     private GradientDrawable glass(float r) {
         GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 new int[]{0x29F2F0EA, 0x0DF2F0EA});
-        g.setCornerRadius(px(r));
+        g.setCornerRadius(dp(r));
         return g;
+    }
+
+    private FrameLayout card(float top, float h) {
+        FrameLayout c = new FrameLayout(this);
+        c.setBackground(glass(24));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-1, dp(h));
+        lp.leftMargin = dp(16);
+        lp.rightMargin = dp(16);
+        lp.topMargin = dp(top);
+        page.addView(c, lp);
+        return c;
+    }
+
+    private View cardView(View v, float top, float h) {
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-1, dp(h));
+        lp.leftMargin = dp(16);
+        lp.rightMargin = dp(16);
+        lp.topMargin = dp(top);
+        page.addView(v, lp);
+        return v;
     }
 
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
-        DisplayMetrics dm = getResources().getDisplayMetrics();
-        dens = dm.density;
-        float dpW = dm.widthPixels / dens, dpH = dm.heightPixels / dens;
-        s = Math.min(dpW / 236f, (dpH - 80f) / 520f);
-
+        dens = getResources().getDisplayMetrics().density;
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
 
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(BG);
-        root.setFitsSystemWindows(true);
-
+        ScrollView sv = new ScrollView(this);
+        sv.setBackgroundColor(BG);
+        sv.setFillViewport(true);
+        sv.setFitsSystemWindows(true);
+        sv.setVerticalScrollBarEnabled(false);
         page = new FrameLayout(this);
-        root.addView(page, new FrameLayout.LayoutParams(px(236), px(520),
-                Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+        sv.addView(page, new FrameLayout.LayoutParams(-1, dp(812)));
 
         circle = new CircleView(this);
-        put(page, circle, 8, 24, 220, 220);
+        FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(dp(340), dp(340),
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        clp.topMargin = dp(36);
+        page.addView(circle, clp);
 
         LinearLayout hdr = new LinearLayout(this);
         hdr.setOrientation(LinearLayout.HORIZONTAL);
         hdr.setGravity(Gravity.CENTER);
-        TextView icon = tv("rc.", 13, CREAM, 700);
+        TextView icon = tv("rc.", 18, CREAM, 700);
         icon.setGravity(Gravity.CENTER);
         icon.setLetterSpacing(-0.06f);
         GradientDrawable ib = new GradientDrawable();
         ib.setColor(0xFF111114);
-        ib.setCornerRadius(px(8));
+        ib.setCornerRadius(dp(11));
         icon.setBackground(ib);
-        hdr.addView(icon, new LinearLayout.LayoutParams(px(26), px(26)));
-        TextView name = tv("Reel Count", 15, CREAM, 600);
+        hdr.addView(icon, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        TextView name = tv("Reel Count", 22, CREAM, 600);
         LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(-2, -2);
-        nlp.leftMargin = px(8);
+        nlp.leftMargin = dp(12);
         hdr.addView(name, nlp);
-        put(page, hdr, 0, 14, 236, 26);
+        FrameLayout.LayoutParams hlp = new FrameLayout.LayoutParams(-1, dp(40));
+        hlp.topMargin = dp(12);
+        page.addView(hdr, hlp);
 
-        c1 = new FrameLayout(this);
-        c1.setBackground(glass(22));
-        put(page, c1, 20, 222, 196, 82);
-        tag = tv("", 11, MUTED, 600);
-        tag.setLetterSpacing(0.12f);
+        c1 = card(370, 80);
+        tag = tv("", 14, TITLE, 600);
+        tag.setLetterSpacing(0.07f);
         tag.setGravity(Gravity.CENTER);
-        put(c1, tag, 0, 12, 196, -1);
-        line = tv("", 15, CREAM, 500);
+        FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(-1, -2);
+        tlp.topMargin = dp(15);
+        c1.addView(tag, tlp);
+        line = tv("", 20, CREAM, 500);
         line.setGravity(Gravity.CENTER);
-        line.setMaxLines(2);
-        line.setLineSpacing(0f, 1.2f);
-        line.setShadowLayer(14 * u(), 0, 0, 0x33F2F0EA);
-        put(c1, line, 12, 30, 172, -1);
+        line.setSingleLine(true);
+        line.setShadowLayer(12 * dens, 0, 0, 0x33F2F0EA);
+        FrameLayout.LayoutParams llp = new FrameLayout.LayoutParams(-1, -2);
+        llp.topMargin = dp(38);
+        llp.leftMargin = dp(16);
+        llp.rightMargin = dp(16);
+        c1.addView(line, llp);
 
         chart = new ChartView(this);
-        put(page, chart, 20, 316, 196, 108);
+        cardView(chart, 460, 124);
         peak = new PeakView(this);
-        put(page, peak, 20, 436, 196, 68);
+        cardView(peak, 594, 96);
 
-        setup = new TextView(this);
-        setup.setText("Turn on Reel Count");
-        setup.setTextColor(BG);
-        setup.setTextSize(TypedValue.COMPLEX_UNIT_PX, 14 * u());
-        setup.setTypeface(wt(600));
-        setup.setGravity(Gravity.CENTER);
-        GradientDrawable sb = new GradientDrawable();
-        sb.setColor(CREAM);
-        sb.setCornerRadius(px(22));
-        setup.setBackground(sb);
-        setup.setPadding(px(22), px(12), px(22), px(12));
-        setup.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+        appsCard = card(700, 96);
+        TextView at = tv("Most used today", 14, TITLE, 600);
+        FrameLayout.LayoutParams atl = new FrameLayout.LayoutParams(-2, -2);
+        atl.topMargin = dp(14);
+        atl.leftMargin = dp(20);
+        appsCard.addView(at, atl);
+        appsRow = new LinearLayout(this);
+        appsRow.setOrientation(LinearLayout.HORIZONTAL);
+        FrameLayout.LayoutParams arl = new FrameLayout.LayoutParams(-1, dp(52));
+        arl.topMargin = dp(38);
+        appsCard.addView(appsRow, arl);
+        appsHint = tv("Allow usage access to see your top apps", 12.5f, MUTED, 500);
+        appsHint.setVisibility(View.GONE);
+        FrameLayout.LayoutParams ahl = new FrameLayout.LayoutParams(-2, -2);
+        ahl.topMargin = dp(52);
+        ahl.leftMargin = dp(20);
+        appsCard.addView(appsHint, ahl);
+
+        setContentView(sv);
+    }
+
+    private void loadApps() {
+        appsRow.removeAllViews();
+        appsHint.setVisibility(View.GONE);
+        List<String> pk = new ArrayList<>();
+        try {
+            final UsageStatsManager um = (UsageStatsManager) getSystemService(Context.USAGE_STATS_SERVICE);
+            Calendar c = Calendar.getInstance();
+            c.set(Calendar.HOUR_OF_DAY, 0);
+            c.set(Calendar.MINUTE, 0);
+            c.set(Calendar.SECOND, 0);
+            c.set(Calendar.MILLISECOND, 0);
+            Map<String, UsageStats> m = um.queryAndAggregateUsageStats(c.getTimeInMillis(), System.currentTimeMillis());
+            List<UsageStats> list = new ArrayList<>(m.values());
+            Collections.sort(list, new Comparator<UsageStats>() {
+                public int compare(UsageStats a, UsageStats b) {
+                    return Long.compare(b.getTotalTimeInForeground(), a.getTotalTimeInForeground());
+                }
+            });
+            PackageManager pm = getPackageManager();
+            Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
+            ResolveInfo ri = pm.resolveActivity(home, 0);
+            String launcher = ri != null ? ri.activityInfo.packageName : "";
+            for (UsageStats u : list) {
+                String p = u.getPackageName();
+                if (u.getTotalTimeInForeground() < 30000) continue;
+                if (p.equals(getPackageName()) || p.equals(launcher) || p.contains("systemui")) continue;
+                if (pm.getLaunchIntentForPackage(p) == null) continue;
+                pk.add(p);
+                if (pk.size() == 3) break;
             }
-        });
-        FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(-2, -2,
-                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        slp.bottomMargin = px(14);
-        root.addView(setup, slp);
+        } catch (Exception ignored) {}
+        if (pk.isEmpty()) {
+            appsHint.setVisibility(View.VISIBLE);
+            return;
+        }
+        PackageManager pm = getPackageManager();
+        for (String p : pk) {
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            col.setGravity(Gravity.CENTER_HORIZONTAL);
+            ImageView iv = new ImageView(this);
+            try { iv.setImageDrawable(pm.getApplicationIcon(p)); } catch (Exception ignored) {}
+            iv.setClipToOutline(true);
+            iv.setOutlineProvider(new ViewOutlineProvider() {
+                public void getOutline(View v, Outline o) {
+                    o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), 9 * dens);
+                }
+            });
+            col.addView(iv, new LinearLayout.LayoutParams(dp(30), dp(30)));
+            String label = p;
+            try { label = pm.getApplicationLabel(pm.getApplicationInfo(p, 0)).toString(); } catch (Exception ignored) {}
+            TextView n = tv(label, 11.5f, 0xCCF2F0EA, 500);
+            n.setSingleLine(true);
+            n.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            n.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams nl = new LinearLayout.LayoutParams(-1, -2);
+            nl.topMargin = dp(4);
+            col.addView(n, nl);
+            appsRow.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
+        }
+    }
 
-        setContentView(root);
+    private void fitLine(String text) {
+        int avail = getResources().getDisplayMetrics().widthPixels - dp(64);
+        Paint p = new Paint(line.getPaint());
+        p.setTypeface(wt(500));
+        float sz = 20;
+        while (sz > 15) {
+            p.setTextSize(sz * dens);
+            if (p.measureText(text) <= avail) break;
+            sz -= 0.5f;
+        }
+        line.setTextSize(TypedValue.COMPLEX_UNIT_PX, sz * dens);
+        line.setText(text);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        String en = Settings.Secure.getString(getContentResolver(),
-                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
-        boolean on = en != null && en.contains(getPackageName() + "/");
-        setup.setVisibility(on ? View.GONE : View.VISIBLE);
-
         String[] ln = Lines.today();
         tag.setText(ln[0]);
-        line.setText(ln[1]);
+        fitLine(ln[1]);
         chart.reload();
         peak.reload();
+        loadApps();
 
         DecelerateInterpolator dec = new DecelerateInterpolator(1.6f);
         page.setAlpha(0f);
@@ -181,10 +278,10 @@ public class MainActivity extends Activity {
         circle.setScaleX(0.92f);
         circle.setScaleY(0.92f);
         circle.animate().scaleX(1f).scaleY(1f).setDuration(450).setInterpolator(dec).start();
-        View[] cards = new View[]{c1, chart, peak};
+        View[] cards = new View[]{c1, chart, peak, appsCard};
         for (int i = 0; i < cards.length; i++) {
             cards[i].setAlpha(0f);
-            cards[i].setTranslationY(px(14));
+            cards[i].setTranslationY(dp(14));
             cards[i].animate().alpha(1f).translationY(0f).setStartDelay(80 + i * 70)
                     .setDuration(340).setInterpolator(dec).start();
         }
@@ -211,12 +308,12 @@ public class MainActivity extends Activity {
         void setShown(int v) { shown = v; invalidate(); }
         @Override
         protected void onDraw(Canvas c) {
-            float m = u();
-            float cx = getWidth() / 2f, cy = getHeight() / 2f, r = 78 * m;
-            p.setShader(new RadialGradient(cx, cy, 110 * m,
+            float m = dens;
+            float cx = getWidth() / 2f, cy = getHeight() / 2f, r = 146 * m;
+            p.setShader(new RadialGradient(cx, cy, 168 * m,
                     new int[]{0x1FF2F0EA, 0x1FF2F0EA, 0x00F2F0EA},
-                    new float[]{0f, 78f / 110f, 1f}, Shader.TileMode.CLAMP));
-            c.drawCircle(cx, cy, 110 * m, p);
+                    new float[]{0f, 146f / 168f, 1f}, Shader.TileMode.CLAMP));
+            c.drawCircle(cx, cy, 168 * m, p);
             p.setShader(new LinearGradient(cx - r, cy - r, cx + r, cy + r,
                     0x3DF2F0EA, 0x12F2F0EA, Shader.TileMode.CLAMP));
             c.drawCircle(cx, cy, r, p);
@@ -226,17 +323,17 @@ public class MainActivity extends Activity {
             p.setTypeface(wt(600));
             p.setTextAlign(Paint.Align.CENTER);
             p.setColor(CREAM);
-            float size = sNum.length() >= 4 ? 44 : (sNum.length() == 3 ? 54 : 64);
+            float size = sNum.length() >= 4 ? 76 : (sNum.length() == 3 ? 100 : 128);
             p.setTextSize(size * m);
             p.setShadowLayer(14 * m, 0, 0, 0x33F2F0EA);
             Paint.FontMetrics fm = p.getFontMetrics();
-            c.drawText(sNum, cx, cy - 8 * m - (fm.ascent + fm.descent) / 2f, p);
+            c.drawText(sNum, cx, cy - 14 * m - (fm.ascent + fm.descent) / 2f, p);
             p.clearShadowLayer();
 
             p.setTypeface(wt(500));
-            p.setTextSize(13 * m);
+            p.setTextSize(18 * m);
             p.setColor(MUTED);
-            c.drawText("reels today", cx, cy + 40 * m, p);
+            c.drawText("reels today", cx, cy + 72 * m, p);
         }
     }
 
@@ -268,38 +365,40 @@ public class MainActivity extends Activity {
         }
         @Override
         protected void onDraw(Canvas c) {
-            float m = u(), w = getWidth(), h = getHeight();
+            float m = dens, w = getWidth(), h = getHeight();
             p.setShader(new LinearGradient(0, 0, w, h, 0x29F2F0EA, 0x0DF2F0EA, Shader.TileMode.CLAMP));
-            c.drawRoundRect(new RectF(0, 0, w, h), 22 * m, 22 * m, p);
+            c.drawRoundRect(new RectF(0, 0, w, h), 24 * m, 24 * m, p);
             p.setShader(null);
             p.setTextAlign(Paint.Align.LEFT);
-            p.setTypeface(wt(500));
-            p.setTextSize(13 * m);
-            p.setColor(MUTED);
-            c.drawText("Last 7 days", 16 * m, 23 * m, p);
+            p.setTypeface(wt(600));
+            p.setTextSize(14 * m);
+            p.setColor(TITLE);
+            c.drawText("Last 7 days", 20 * m, 28 * m, p);
             int max = 1;
             for (int x : v) max = Math.max(max, x);
+            float slot = (w - 40 * m) / 7f;
+            float base = 92 * m;
             p.setTextAlign(Paint.Align.CENTER);
             for (int i = 0; i < 7; i++) {
-                float cx = (28 + 23.33f * i) * m;
+                float cx = 20 * m + slot * (i + 0.5f);
                 float k = Math.max(0f, Math.min(1f, prog * 1.6f - i * 0.1f));
-                float bh = Math.max(3 * m, 34 * m * v[i] / max) * k;
+                float bh = Math.max(3 * m, 40 * m * v[i] / max) * k;
                 boolean t = i == 6;
-                RectF r = new RectF(cx - 5 * m, 80 * m - bh, cx + 5 * m, 80 * m);
+                RectF r = new RectF(cx - 12 * m, base - bh, cx + 12 * m, base);
                 if (t) {
                     p.setColor(ca(0x40F2F0EA, k));
-                    p.setMaskFilter(new BlurMaskFilter(10 * m, BlurMaskFilter.Blur.NORMAL));
-                    c.drawRoundRect(r, 3.5f * m, 3.5f * m, p);
+                    p.setMaskFilter(new BlurMaskFilter(12 * m, BlurMaskFilter.Blur.NORMAL));
+                    c.drawRoundRect(r, 4 * m, 4 * m, p);
                     p.setMaskFilter(null);
                 }
                 p.setColor(ca(t ? CREAM : 0x57F2F0EA, k));
-                c.drawRoundRect(r, 3.5f * m, 3.5f * m, p);
-                p.setTextSize(12 * m);
+                c.drawRoundRect(r, 4 * m, 4 * m, p);
+                p.setTextSize(11.5f * m);
                 p.setTypeface(wt(t ? 600 : 500));
                 p.setColor(ca(t ? CREAM : 0xCCF2F0EA, k));
-                c.drawText(String.valueOf(v[i]), cx, 80 * m - bh - 4 * m, p);
+                c.drawText(String.valueOf(v[i]), cx, base - bh - 4 * m, p);
                 p.setColor(t ? CREAM : MUTED);
-                c.drawText(Store.letter(6 - i), cx, 96 * m, p);
+                c.drawText(Store.letter(6 - i), cx, 110 * m, p);
             }
         }
     }
@@ -348,43 +447,44 @@ public class MainActivity extends Activity {
         }
         @Override
         protected void onDraw(Canvas c) {
-            float m = u(), w = getWidth(), h = getHeight();
+            float m = dens, w = getWidth(), h = getHeight();
             p.setShader(new LinearGradient(0, 0, w, h, 0x29F2F0EA, 0x0DF2F0EA, Shader.TileMode.CLAMP));
-            c.drawRoundRect(new RectF(0, 0, w, h), 22 * m, 22 * m, p);
+            c.drawRoundRect(new RectF(0, 0, w, h), 24 * m, 24 * m, p);
             p.setShader(null);
             p.setTextAlign(Paint.Align.LEFT);
-            p.setTypeface(wt(500));
-            p.setTextSize(13 * m);
-            p.setColor(MUTED);
-            c.drawText("Peak hours", 16 * m, 23 * m, p);
+            p.setTypeface(wt(600));
+            p.setTextSize(14 * m);
+            p.setColor(TITLE);
+            c.drawText("Peak hours", 20 * m, 28 * m, p);
 
             p.setTypeface(wt(600));
-            p.setTextSize(24 * m);
+            p.setTextSize(29 * m);
             if (peakH >= 0) {
                 p.setColor(RED);
                 p.setShadowLayer(12 * m, 0, 0, 0x4DFF0000);
             } else {
                 p.setColor(MUTED);
             }
-            c.drawText(peakH >= 0 ? fmt(peakH) : "--", 16 * m, 52 * m, p);
+            c.drawText(peakH >= 0 ? fmt(peakH) : "--", 20 * m, 70 * m, p);
             p.clearShadowLayer();
 
             int pb = peakH < 0 ? -1 : ((peakH - 6 + 24) % 24) / 2;
-            float x0 = w - 16 * m - 88 * m;
+            float x0 = w - 20 * m - 160 * m;
             for (int b = 0; b < 12; b++) {
                 float k = Math.max(0f, Math.min(1f, prog * 1.6f - b * 0.05f));
-                float bh = ((maxB == 0) ? 3 * m : Math.max(3 * m, 36 * m * blocks[b] / maxB)) * k;
-                RectF r = new RectF(x0 + 7.5f * m * b, 56 * m - bh, x0 + 7.5f * m * b + 5 * m, 56 * m);
+                float bh = ((maxB == 0) ? 3 * m : Math.max(3 * m, 50 * m * blocks[b] / maxB)) * k;
+                float bx = x0 + 13.3f * m * b;
+                RectF r = new RectF(bx, 78 * m - bh, bx + 8 * m, 78 * m);
                 if (b == pb) {
                     p.setColor(0x59FF0000);
-                    p.setMaskFilter(new BlurMaskFilter(10 * m, BlurMaskFilter.Blur.NORMAL));
-                    c.drawRoundRect(r, 2 * m, 2 * m, p);
+                    p.setMaskFilter(new BlurMaskFilter(12 * m, BlurMaskFilter.Blur.NORMAL));
+                    c.drawRoundRect(r, 3 * m, 3 * m, p);
                     p.setMaskFilter(null);
                     p.setColor(RED);
                 } else {
                     p.setColor(0x57F2F0EA);
                 }
-                c.drawRoundRect(r, 2 * m, 2 * m, p);
+                c.drawRoundRect(r, 3 * m, 3 * m, p);
             }
         }
     }

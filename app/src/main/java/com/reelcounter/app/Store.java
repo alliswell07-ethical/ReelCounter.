@@ -56,6 +56,14 @@ final class Store {
         sp(c).edit().putLong("flashUntil", t).apply();
     }
 
+    static long okUntil(Context c) {
+        return sp(c).getLong("okUntil", 0L);
+    }
+
+    static void setOkUntil(Context c, long t) {
+        sp(c).edit().putLong("okUntil", t).apply();
+    }
+
     static int[] history(Context c) {
         String s = sp(c).getString("hist", "");
         if (s.isEmpty()) return new int[0];
