@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="desc">Counts Instagram reels you scroll and shows the number in a small floating circle. Only reads the screen inside Instagram. Nothing is sent anywhere.</string>
+</resources>

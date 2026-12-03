@@ -1,0 +1,555 @@
+package com.reelcounter.app;
+
+import android.accessibilityservice.AccessibilityService;
+import android.content.BroadcastReceiver;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.graphics.PixelFormat;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.util.DisplayMetrics;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowManager;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.animation.DecelerateInterpolator;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.Random;
+import java.util.Set;
+
+public class ReelService extends AccessibilityService {
+    private static final String IG = "com.instagram.android";
+    private static final String[] KEYS = {
+            "clips_viewer", "clips_swipe", "clips_video", "reel_viewer",
+            "reels_viewer", "clips_pager", "clips_root"
+    };
+    private static final long SESSION_GAP = 10 * 60 * 1000L;
+    private static final long FLASH_WINDOW = 20 * 60 * 1000L;
+    private static final int CREAM = 0xFFF2F0EA;
+
+    private WindowManager wm;
+    private FrameLayout bubble;
+    private FrameLayout disc;
+    private TextView num;
+    private GradientDrawable discBg;
+    private WindowManager.LayoutParams lp;
+    private SharedPreferences sp;
+    private final Handler h = new Handler(Looper.getMainLooper());
+    private final Random rnd = new Random();
+    private boolean shown = false;
+    private boolean checkPending = false;
+    private String lastSig = "";
+    private String lastDay = "";
+    private final Set<String> seen = new HashSet<>();
+
+    private float sc = 1.6f;
+    private float dens = 2.6f;
+
+    private int sessionCount = 0, sessionLimit = 0, flashAt = -1;
+    private long lastCountMs = 0;
+    private boolean cautionShown = false, flashing = false, flashFresh = false;
+    private boolean flashOn = false;
+    private View popup, flashView;
+    private BroadcastReceiver screenOff;
+
+    private int px(float m) { return Math.round(m * sc * dens); }
+
+    private Typeface wt(int w) {
+        if (Build.VERSION.SDK_INT >= 28) return Typeface.create(Typeface.DEFAULT, w, false);
+        return w >= 600 ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT;
+    }
+
+    private TextView tv(String t, float size, int color, int weight) {
+        TextView v = new TextView(this);
+        v.setText(t);
+        v.setTextSize(TypedValue.COMPLEX_UNIT_PX, size * sc * dens);
+        v.setTextColor(color);
+        v.setTypeface(wt(weight));
+        v.setIncludeFontPadding(false);
+        v.setGravity(Gravity.CENTER);
+        return v;
+    }
+
+    @Override
+    protected void onServiceConnected() {
+        wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+        sp = Store.sp(this);
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        dens = dm.density;
+        sc = Math.min((dm.widthPixels / dens) / 236f, ((dm.heightPixels / dens) - 80f) / 520f);
+
+        bubble = new FrameLayout(this);
+        disc = new FrameLayout(this);
+        discBg = new GradientDrawable();
+        discBg.setShape(GradientDrawable.OVAL);
+        discBg.setColor(0xA6111114);
+        disc.setBackground(discBg);
+        num = tv("", 16, CREAM, 600);
+        disc.addView(num, new FrameLayout.LayoutParams(-1, -1));
+        FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(px(36), px(36), Gravity.CENTER);
+        bubble.addView(disc, dlp);
+
+        lp = new WindowManager.LayoutParams(px(44), px(44),
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT);
+        lp.gravity = Gravity.TOP | Gravity.START;
+        lp.x = sp.getInt("x", dm.widthPixels / 2 - px(22));
+        lp.y = sp.getInt("y", px(20));
+
+        bubble.setOnTouchListener(new View.OnTouchListener() {
+            int sx, sy;
+            float tx, ty;
+            boolean moved;
+            public boolean onTouch(View v, MotionEvent e) {
+                switch (e.getAction()) {
+                    case MotionEvent.ACTION_DOWN:
+                        sx = lp.x; sy = lp.y; tx = e.getRawX(); ty = e.getRawY();
+                        moved = false;
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        if (Math.abs(e.getRawX() - tx) > 20 || Math.abs(e.getRawY() - ty) > 20) moved = true;
+                        if (moved) {
+                            lp.x = sx + (int) (e.getRawX() - tx);
+                            lp.y = sy + (int) (e.getRawY() - ty);
+                            try { wm.updateViewLayout(bubble, lp); } catch (Exception ignored) {}
+                        }
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                        if (moved) sp.edit().putInt("x", lp.x).putInt("y", lp.y).apply();
+                        else dumpDebug();
+                        return true;
+                }
+                return false;
+            }
+        });
+
+        screenOff = new BroadcastReceiver() {
+            public void onReceive(Context c, Intent i) { stopFlash(); }
+        };
+        registerReceiver(screenOff, new IntentFilter(Intent.ACTION_SCREEN_OFF));
+
+        h.postDelayed(new Runnable() {
+            public void run() {
+                if (shown) refresh();
+                h.postDelayed(this, 30000);
+            }
+        }, 30000);
+    }
+
+    private void rollDay() {
+        String today = Store.date(0);
+        if (!today.equals(lastDay)) {
+            lastDay = today;
+            seen.clear();
+            lastSig = "";
+        }
+    }
+
+    private void refresh() {
+        rollDay();
+        int c = Store.get(this, 0);
+        final String t = String.valueOf(c);
+        float size = c >= 1000 ? 11 : (c >= 100 ? 13 : 16);
+        num.setTextSize(TypedValue.COMPLEX_UNIT_PX, size * sc * dens);
+        CharSequence cur = num.getText();
+        if (shown && cur != null && cur.length() > 0 && !t.contentEquals(cur)) {
+            num.animate().cancel();
+            num.animate().translationY(-px(8)).alpha(0f).setDuration(90).withEndAction(new Runnable() {
+                public void run() {
+                    num.setText(t);
+                    num.setTranslationY(px(8));
+                    num.animate().translationY(0f).alpha(1f).setDuration(150).start();
+                }
+            }).start();
+            disc.animate().cancel();
+            disc.animate().scaleX(1.06f).scaleY(1.06f).setDuration(90).withEndAction(new Runnable() {
+                public void run() {
+                    disc.animate().scaleX(1f).scaleY(1f).setDuration(150).start();
+                }
+            }).start();
+        } else {
+            num.setText(t);
+        }
+    }
+
+    private void show() {
+        if (!shown) {
+            try {
+                wm.addView(bubble, lp);
+                shown = true;
+                bubble.setAlpha(0f);
+                disc.setScaleX(0.9f);
+                disc.setScaleY(0.9f);
+                bubble.animate().alpha(1f).setDuration(180).start();
+                disc.animate().scaleX(1f).scaleY(1f).setDuration(180)
+                        .setInterpolator(new DecelerateInterpolator()).start();
+            } catch (Exception ignored) {}
+        }
+        refresh();
+    }
+
+    private void hide() {
+        stopFlash();
+        dismissPopup();
+        if (shown) {
+            try { wm.removeView(bubble); } catch (Exception ignored) {}
+            shown = false;
+        }
+    }
+
+    @Override
+    public void onAccessibilityEvent(AccessibilityEvent e) {
+        if (e == null || e.getPackageName() == null || bubble == null) return;
+        String pkg = e.getPackageName().toString();
+        int type = e.getEventType();
+
+        if (pkg.equals(IG)) {
+            if (!shown) {
+                show();
+                if (System.currentTimeMillis() < Store.flashUntil(this)) startFlash(false);
+            }
+            if (type == AccessibilityEvent.TYPE_VIEW_SCROLLED
+                    || type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+                    || type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                if (!checkPending) {
+                    checkPending = true;
+                    h.postDelayed(new Runnable() {
+                        public void run() {
+                            checkPending = false;
+                            checkReel();
+                        }
+                    }, 500);
+                }
+            }
+        } else if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                && !pkg.equals(getPackageName())
+                && !pkg.contains("inputmethod")
+                && !pkg.contains("systemui")) {
+            hide();
+        }
+    }
+
+    private void checkReel() {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null || !IG.contentEquals(root.getPackageName())) return;
+        AccessibilityNodeInfo pager = findPager(root, new int[]{0});
+        if (pager == null) { lastSig = ""; return; }
+
+        StringBuilder sb = new StringBuilder();
+        collectText(pager, sb, new int[]{0, 0});
+        String sig = sb.toString();
+        if (sig.isEmpty() || sig.equals(lastSig)) return;
+        lastSig = sig;
+        rollDay();
+        if (seen.add(sig)) {
+            Store.inc(this);
+            refresh();
+            onReelCounted();
+        }
+    }
+
+    private void onReelCounted() {
+        long now = System.currentTimeMillis();
+        if (now - lastCountMs > SESSION_GAP) {
+            endSession();
+            startSession();
+        }
+        sessionCount++;
+        lastCountMs = now;
+        if (flashAt > 0 && sessionCount >= flashAt) {
+            flashAt = -1;
+            startFlash(true);
+        } else if (!cautionShown && sessionCount >= sessionLimit) {
+            cautionShown = true;
+            showCaution();
+        }
+    }
+
+    private void startSession() {
+        sessionCount = 0;
+        cautionShown = false;
+        flashAt = -1;
+        sessionLimit = pickLimit();
+    }
+
+    private void endSession() {
+        if (sessionCount >= 3) Store.addSession(this, sessionCount);
+        sessionCount = 0;
+    }
+
+    private int pickLimit() {
+        int[] hist = Store.history(this);
+        if (hist.length < 3) return 8 + rnd.nextInt(9);
+        double avg = 0;
+        for (int v : hist) avg += v;
+        avg /= hist.length;
+        double f = 0.55 + rnd.nextDouble() * 0.35;
+        int lim = (int) Math.round(avg * f) + rnd.nextInt(3) - 1;
+        return Math.max(6, Math.min(45, lim));
+    }
+
+    private TextView button(String t, int bg, int fg) {
+        final TextView b = tv(t, 12, fg, 600);
+        b.setLetterSpacing(0.03f);
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(bg);
+        g.setCornerRadius(px(22));
+        b.setBackground(g);
+        b.setOnTouchListener(new View.OnTouchListener() {
+            public boolean onTouch(View v, MotionEvent e) {
+                int a = e.getAction();
+                if (a == MotionEvent.ACTION_DOWN) {
+                    b.animate().scaleX(0.96f).scaleY(0.96f).setDuration(80).start();
+                } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                    b.animate().scaleX(1f).scaleY(1f).setDuration(120).start();
+                }
+                return false;
+            }
+        });
+        return b;
+    }
+
+    private void showCaution() {
+        if (popup != null || !shown) return;
+        String[] p = Lines.popup();
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setPadding(px(16), px(22), px(16), px(16));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xEB18181E);
+        bg.setCornerRadius(px(26));
+        box.setBackground(bg);
+
+        TextView c = tv("CAUTION", 11, 0x99F2F0EA, 600);
+        c.setLetterSpacing(0.14f);
+        box.addView(c);
+        TextView t = tv(p[0], 18, CREAM, 600);
+        LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(-2, -2);
+        tl.topMargin = px(10);
+        box.addView(t, tl);
+        TextView m = tv(p[1], 13, 0x99F2F0EA, 500);
+        m.setMaxLines(2);
+        LinearLayout.LayoutParams ml = new LinearLayout.LayoutParams(-2, -2);
+        ml.topMargin = px(6);
+        box.addView(m, ml);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        TextView more = button("ONE MORE", 0xFFFF0000, 0xFFFFFFFF);
+        TextView ok = button("OK", CREAM, 0xFF18181E);
+        LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(0, px(44), 1f);
+        l1.rightMargin = px(5);
+        LinearLayout.LayoutParams l2 = new LinearLayout.LayoutParams(0, px(44), 1f);
+        l2.leftMargin = px(5);
+        row.addView(more, l1);
+        row.addView(ok, l2);
+        LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(-1, -2);
+        rl.topMargin = px(20);
+        box.addView(row, rl);
+
+        more.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                dismissPopup();
+                flashAt = sessionCount + 3;
+            }
+        });
+        ok.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                dismissPopup();
+                lastCountMs = 0;
+                performGlobalAction(GLOBAL_ACTION_HOME);
+            }
+        });
+
+        WindowManager.LayoutParams pl = new WindowManager.LayoutParams(px(208),
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                PixelFormat.TRANSLUCENT);
+        pl.gravity = Gravity.CENTER;
+        pl.y = -px(30);
+        try {
+            wm.addView(box, pl);
+            popup = box;
+            box.setAlpha(0f);
+            box.setScaleX(0.95f);
+            box.setScaleY(0.95f);
+            box.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(200)
+                    .setInterpolator(new DecelerateInterpolator()).start();
+        } catch (Exception ignored) {}
+        vib(35, 100);
+    }
+
+    private void dismissPopup() {
+        if (popup != null) {
+            final View p = popup;
+            popup = null;
+            p.animate().alpha(0f).scaleX(0.96f).scaleY(0.96f).setDuration(150)
+                    .withEndAction(new Runnable() {
+                        public void run() {
+                            try { wm.removeView(p); } catch (Exception ignored) {}
+                        }
+                    }).start();
+        }
+    }
+
+    private void vib(int ms, int amp) {
+        try {
+            Vibrator v = (Vibrator) getSystemService(VIBRATOR_SERVICE);
+            if (Build.VERSION.SDK_INT >= 26) {
+                v.vibrate(VibrationEffect.createOneShot(ms, amp));
+            } else {
+                v.vibrate(ms);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private final Runnable beginRunnable = new Runnable() {
+        public void run() { beginFullFlash(); }
+    };
+
+    private void startFlash(boolean fresh) {
+        if (flashing) return;
+        flashing = true;
+        flashFresh = fresh;
+        show();
+        GradientDrawable w = new GradientDrawable();
+        w.setShape(GradientDrawable.OVAL);
+        w.setColor(Color.WHITE);
+        disc.setBackground(w);
+        num.setTextColor(0xFF18181E);
+        h.postDelayed(beginRunnable, 500);
+    }
+
+    private final Runnable flashRunnable = new Runnable() {
+        public void run() {
+            if (!flashing || flashView == null) return;
+            flashOn = !flashOn;
+            flashView.setVisibility(flashOn ? View.VISIBLE : View.INVISIBLE);
+            if (flashOn) vib(22, 70);
+            h.postDelayed(this, 250);
+        }
+    };
+
+    private void beginFullFlash() {
+        if (!flashing) return;
+        flashView = new View(this);
+        flashView.setBackgroundColor(Color.WHITE);
+        flashView.setVisibility(View.INVISIBLE);
+        WindowManager.LayoutParams fp = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT);
+        try {
+            wm.addView(flashView, fp);
+        } catch (Exception e) {
+            flashView = null;
+            stopFlash();
+            return;
+        }
+        flashOn = false;
+        h.post(flashRunnable);
+    }
+
+    // Stops the flash everywhere. The 20 minute window starts when a fresh flash stops.
+    private void stopFlash() {
+        if (!flashing) return;
+        flashing = false;
+        h.removeCallbacks(beginRunnable);
+        h.removeCallbacks(flashRunnable);
+        if (flashView != null) {
+            try { wm.removeView(flashView); } catch (Exception ignored) {}
+            flashView = null;
+        }
+        disc.setBackground(discBg);
+        num.setTextColor(CREAM);
+        if (flashFresh) {
+            Store.setFlashUntil(this, System.currentTimeMillis() + FLASH_WINDOW);
+            flashFresh = false;
+        }
+    }
+
+    private AccessibilityNodeInfo findPager(AccessibilityNodeInfo n, int[] budget) {
+        if (n == null || budget[0]++ > 3000) return null;
+        String id = n.getViewIdResourceName();
+        if (id != null) {
+            for (String k : KEYS) if (id.contains(k)) return n;
+        }
+        for (int i = 0; i < n.getChildCount(); i++) {
+            AccessibilityNodeInfo r = findPager(n.getChild(i), budget);
+            if (r != null) return r;
+        }
+        return null;
+    }
+
+    private void collectText(AccessibilityNodeInfo n, StringBuilder sb, int[] state) {
+        if (n == null || state[0]++ > 1500 || state[1] >= 4) return;
+        CharSequence t = n.getText();
+        if (t != null) {
+            String s = t.toString().trim();
+            if (s.length() >= 3 && !s.matches("[\\d.,KkMm\\s]+")) {
+                sb.append(s, 0, Math.min(s.length(), 60)).append('|');
+                state[1]++;
+            }
+        }
+        for (int i = 0; i < n.getChildCount(); i++) collectText(n.getChild(i), sb, state);
+    }
+
+    private void dumpDebug() {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        LinkedHashSet<String> ids = new LinkedHashSet<>();
+        collectIds(root, ids, new int[]{0});
+        String out = String.join("\n", ids);
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            cm.setPrimaryClip(ClipData.newPlainText("screen", out));
+            Toast.makeText(this, "Screen info copied", Toast.LENGTH_SHORT).show();
+        } catch (Exception ignored) {}
+    }
+
+    private void collectIds(AccessibilityNodeInfo n, LinkedHashSet<String> ids, int[] budget) {
+        if (n == null || budget[0]++ > 3000) return;
+        String id = n.getViewIdResourceName();
+        if (id != null) ids.add(id.replace("com.instagram.android:id/", ""));
+        CharSequence d = n.getContentDescription();
+        if (d != null && d.length() < 40) ids.add("desc: " + d);
+        for (int i = 0; i < n.getChildCount(); i++) collectIds(n.getChild(i), ids, budget);
+    }
+
+    @Override
+    public void onInterrupt() {}
+
+    @Override
+    public boolean onUnbind(Intent i) {
+        hide();
+        try { unregisterReceiver(screenOff); } catch (Exception ignored) {}
+        return super.onUnbind(i);
+    }
+}
