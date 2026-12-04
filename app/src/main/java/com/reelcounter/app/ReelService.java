@@ -44,6 +44,9 @@ public class ReelService extends AccessibilityService {
     private static final long FLASH_WINDOW = 20 * 60 * 1000L;
     private static final long OK_WINDOW = 20 * 60 * 1000L;
     private static final int CREAM = 0xFFF2F0EA;
+    // TRIAL = true shows the caution after 10-14 reels for testing. Final build: false (170-270 reels).
+    private static final boolean TRIAL = true;
+    private static final long DWELL_MS = 1700;
 
     private WindowManager wm;
     private FrameLayout bubble;
@@ -77,6 +80,9 @@ public class ReelService extends AccessibilityService {
         boolean ctx;
         String author;
         String caption;
+        String comment;
+        String save;
+        String share;
     }
 
     private int px(float m) { return Math.round(m * sc * dens); }
@@ -277,31 +283,38 @@ public class ReelService extends AccessibilityService {
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null || !IG.contentEquals(root.getPackageName())) return;
         Cand c = new Cand();
-        walk(root, c, new int[]{0});
+        walk(root, c, new int[]{0}, false);
         if (!c.ctx || c.author == null) { pendingSig = null; return; }
-        String sig = c.author + "|" + (c.caption == null ? "" : c.caption);
+        String sig = signature(c);
         long now = System.currentTimeMillis();
         if (!sig.equals(pendingSig)) {
             pendingSig = sig;
             pendingSince = now;
             h.removeCallbacks(recheck);
-            h.postDelayed(recheck, 750);
+            h.postDelayed(recheck, DWELL_MS + 50);
             return;
         }
-        if (now - pendingSince >= 700 && seen.add(sig)) {
+        if (now - pendingSince >= DWELL_MS && seen.add(sig)) {
             Store.inc(this);
             refresh();
             onReelCounted();
         }
     }
 
-    private void walk(AccessibilityNodeInfo n, Cand c, int[] budget) {
+    private String signature(Cand c) {
+        if (c.caption != null) return c.author + "|" + c.caption;
+        return c.author + "|" + c.comment + "|" + c.save + "|" + c.share;
+    }
+
+    private void walk(AccessibilityNodeInfo n, Cand c, int[] budget, boolean inCap) {
         if (n == null || budget[0]++ > 4000) return;
         n.getBoundsInScreen(rect);
         int cy = rect.centerY(), cx = rect.centerX();
         boolean on = n.isVisibleToUser() && cy > 0 && cy < screenH && cx >= 0 && cx <= screenW;
+        String id0 = n.getViewIdResourceName();
+        boolean cap = inCap || (id0 != null && id0.contains("clips_caption"));
         if (on) {
-            String id = n.getViewIdResourceName();
+            String id = id0;
             CharSequence desc = n.getContentDescription();
             CharSequence text = n.getText();
             if (id != null && (id.contains("clips_viewer") || id.contains("clips_expanded_touch_view"))) {
@@ -317,14 +330,25 @@ public class ReelService extends AccessibilityService {
             if (a != null && !a.isEmpty()) {
                 c.author = a;
                 c.caption = null;
+                c.comment = null;
+                c.save = null;
+                c.share = null;
             }
-            if (id != null && id.contains("clips_caption") && text != null
-                    && c.author != null && c.caption == null) {
-                String s = text.toString();
-                c.caption = s.substring(0, Math.min(s.length(), 40));
+            if (c.author != null) {
+                String d = desc == null ? "" : desc.toString();
+                if (d.startsWith("Comment number is ")) c.comment = d;
+                else if (d.startsWith("Save number is ")) c.save = d;
+                else if (d.startsWith("Reshare number is ")) c.share = d;
+                if (cap && c.caption == null) {
+                    CharSequence ct = text != null ? text : desc;
+                    if (ct != null && ct.toString().trim().length() > 0) {
+                        String s = ct.toString().trim();
+                        c.caption = s.substring(0, Math.min(s.length(), 40));
+                    }
+                }
             }
         }
-        for (int i = 0; i < n.getChildCount(); i++) walk(n.getChild(i), c, budget);
+        for (int i = 0; i < n.getChildCount(); i++) walk(n.getChild(i), c, budget, cap);
     }
 
     private void onReelCounted() {
@@ -355,7 +379,7 @@ public class ReelService extends AccessibilityService {
         sessionCount = 0;
         cautionShown = false;
         flashAt = -1;
-        sessionLimit = 170 + rnd.nextInt(101);
+        sessionLimit = TRIAL ? 10 + rnd.nextInt(5) : 170 + rnd.nextInt(101);
     }
 
     private void endSession() {
@@ -594,11 +618,17 @@ public class ReelService extends AccessibilityService {
         AccessibilityNodeInfo root = getRootInActiveWindow();
         LinkedHashSet<String> ids = new LinkedHashSet<>();
         collectIds(root, ids, new int[]{0});
-        String out = String.join("\n", ids);
+        Cand c = new Cand();
+        walk(root, c, new int[]{0}, false);
+        String info = "Counter sees: " + c.author + " | "
+                + (c.caption == null ? "no caption" : c.caption)
+                + " | viewer: " + (c.ctx ? "yes" : "no")
+                + " | counted today: " + Store.get(this, 0);
+        String out = info + "\n" + String.join("\n", ids);
         try {
             ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
             cm.setPrimaryClip(ClipData.newPlainText("screen", out));
-            Toast.makeText(this, "Screen info copied", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, info, Toast.LENGTH_LONG).show();
         } catch (Exception ignored) {}
     }
 

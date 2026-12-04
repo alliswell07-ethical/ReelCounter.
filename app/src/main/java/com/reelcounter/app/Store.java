@@ -40,12 +40,19 @@ final class Store {
         SharedPreferences s = sp(c);
         int v = get(c, 0) + 1;
         int h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
-        s.edit().putInt("n_" + date(0), v).putInt("hh_" + h, s.getInt("hh_" + h, 0) + 1).apply();
+        String hk = "hd_" + date(0) + "_" + h;
+        s.edit().putInt("n_" + date(0), v).putInt(hk, s.getInt(hk, 0) + 1).apply();
         return v;
     }
 
-    static int hour(Context c, int h) {
-        return sp(c).getInt("hh_" + h, 0);
+    static int hourDay(Context c, int daysAgo, int h) {
+        return sp(c).getInt("hd_" + date(daysAgo) + "_" + h, 0);
+    }
+
+    static String dateLabel(int daysAgo) {
+        Calendar cal = Calendar.getInstance();
+        cal.add(Calendar.DAY_OF_YEAR, -daysAgo);
+        return new SimpleDateFormat("EEE, d MMM yy", Locale.US).format(cal.getTime());
     }
 
     static long flashUntil(Context c) {

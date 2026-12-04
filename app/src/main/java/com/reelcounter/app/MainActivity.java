@@ -47,7 +47,8 @@ public class MainActivity extends Activity {
     static final int TITLE = 0xEBF2F0EA;
 
     private float dens;
-    private FrameLayout page, c1, appsCard;
+    private LinearLayout page;
+    private FrameLayout c1, appsCard;
     private CircleView circle;
     private ChartView chart;
     private PeakView peak;
@@ -83,30 +84,30 @@ public class MainActivity extends Activity {
         return g;
     }
 
-    private FrameLayout card(float top, float h) {
+    private FrameLayout newCard() {
         FrameLayout c = new FrameLayout(this);
         c.setBackground(glass(24));
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-1, dp(h));
-        lp.leftMargin = dp(16);
-        lp.rightMargin = dp(16);
-        lp.topMargin = dp(top);
-        page.addView(c, lp);
         return c;
     }
 
-    private View cardView(View v, float top, float h) {
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-1, dp(h));
+    private View spacer(float weight) {
+        View v = new View(this);
+        v.setLayoutParams(new LinearLayout.LayoutParams(-1, 0, weight));
+        return v;
+    }
+
+    private void addCard(View v, float h) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(h));
         lp.leftMargin = dp(16);
         lp.rightMargin = dp(16);
-        lp.topMargin = dp(top);
+        lp.topMargin = dp(6);
         page.addView(v, lp);
-        return v;
     }
 
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
-        dens = getResources().getDisplayMetrics().density;
+        dens = getResources().getDisplayMetrics().widthPixels / 411f;
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
 
@@ -115,14 +116,9 @@ public class MainActivity extends Activity {
         sv.setFillViewport(true);
         sv.setFitsSystemWindows(true);
         sv.setVerticalScrollBarEnabled(false);
-        page = new FrameLayout(this);
-        sv.addView(page, new FrameLayout.LayoutParams(-1, dp(812)));
-
-        circle = new CircleView(this);
-        FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(dp(340), dp(340),
-                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        clp.topMargin = dp(36);
-        page.addView(circle, clp);
+        page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        sv.addView(page, new FrameLayout.LayoutParams(-1, -1));
 
         LinearLayout hdr = new LinearLayout(this);
         hdr.setOrientation(LinearLayout.HORIZONTAL);
@@ -139,11 +135,22 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(-2, -2);
         nlp.leftMargin = dp(12);
         hdr.addView(name, nlp);
-        FrameLayout.LayoutParams hlp = new FrameLayout.LayoutParams(-1, dp(40));
-        hlp.topMargin = dp(12);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(-1, dp(40));
+        hlp.topMargin = dp(14);
         page.addView(hdr, hlp);
 
-        c1 = card(370, 80);
+        page.addView(spacer(0.9f));
+
+        circle = new CircleView(this);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(364), dp(364));
+        clp.gravity = Gravity.CENTER_HORIZONTAL;
+        clp.topMargin = -dp(24);
+        clp.bottomMargin = -dp(24);
+        page.addView(circle, clp);
+
+        page.addView(spacer(1.1f));
+
+        c1 = newCard();
         tag = tv("", 14, TITLE, 600);
         tag.setLetterSpacing(0.07f);
         tag.setGravity(Gravity.CENTER);
@@ -159,13 +166,18 @@ public class MainActivity extends Activity {
         llp.leftMargin = dp(16);
         llp.rightMargin = dp(16);
         c1.addView(line, llp);
+        addCard(c1, 80);
 
+        page.addView(spacer(1f));
         chart = new ChartView(this);
-        cardView(chart, 460, 124);
-        peak = new PeakView(this);
-        cardView(peak, 594, 96);
+        addCard(chart, 124);
 
-        appsCard = card(700, 96);
+        page.addView(spacer(1f));
+        peak = new PeakView(this);
+        addCard(peak, 96);
+
+        page.addView(spacer(1f));
+        appsCard = newCard();
         TextView at = tv("Most used today", 14, TITLE, 600);
         FrameLayout.LayoutParams atl = new FrameLayout.LayoutParams(-2, -2);
         atl.topMargin = dp(14);
@@ -182,6 +194,9 @@ public class MainActivity extends Activity {
         ahl.topMargin = dp(52);
         ahl.leftMargin = dp(20);
         appsCard.addView(appsHint, ahl);
+        addCard(appsCard, 96);
+
+        page.addView(new View(this), new LinearLayout.LayoutParams(-1, dp(18)));
 
         setContentView(sv);
     }
@@ -309,11 +324,11 @@ public class MainActivity extends Activity {
         @Override
         protected void onDraw(Canvas c) {
             float m = dens;
-            float cx = getWidth() / 2f, cy = getHeight() / 2f, r = 146 * m;
-            p.setShader(new RadialGradient(cx, cy, 168 * m,
+            float cx = getWidth() / 2f, cy = getHeight() / 2f, r = 158 * m;
+            p.setShader(new RadialGradient(cx, cy, 182 * m,
                     new int[]{0x1FF2F0EA, 0x1FF2F0EA, 0x00F2F0EA},
-                    new float[]{0f, 146f / 168f, 1f}, Shader.TileMode.CLAMP));
-            c.drawCircle(cx, cy, 168 * m, p);
+                    new float[]{0f, 158f / 182f, 1f}, Shader.TileMode.CLAMP));
+            c.drawCircle(cx, cy, 182 * m, p);
             p.setShader(new LinearGradient(cx - r, cy - r, cx + r, cy + r,
                     0x3DF2F0EA, 0x12F2F0EA, Shader.TileMode.CLAMP));
             c.drawCircle(cx, cy, r, p);
@@ -323,17 +338,17 @@ public class MainActivity extends Activity {
             p.setTypeface(wt(600));
             p.setTextAlign(Paint.Align.CENTER);
             p.setColor(CREAM);
-            float size = sNum.length() >= 4 ? 76 : (sNum.length() == 3 ? 100 : 128);
+            float size = sNum.length() >= 4 ? 82 : (sNum.length() == 3 ? 108 : 138);
             p.setTextSize(size * m);
             p.setShadowLayer(14 * m, 0, 0, 0x33F2F0EA);
             Paint.FontMetrics fm = p.getFontMetrics();
-            c.drawText(sNum, cx, cy - 14 * m - (fm.ascent + fm.descent) / 2f, p);
+            c.drawText(sNum, cx, cy - 15 * m - (fm.ascent + fm.descent) / 2f, p);
             p.clearShadowLayer();
 
             p.setTypeface(wt(500));
-            p.setTextSize(18 * m);
+            p.setTextSize(19.5f * m);
             p.setColor(MUTED);
-            c.drawText("reels today", cx, cy + 72 * m, p);
+            c.drawText("reels today", cx, cy + 78 * m, p);
         }
     }
 
@@ -406,7 +421,7 @@ public class MainActivity extends Activity {
     class PeakView extends View {
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         int[] blocks = new int[12];
-        int peakH = -1, maxB = 0;
+        int peakH = -1, peakDay = 0, maxB = 0;
         float prog = 1f;
         PeakView(Context c) {
             super(c);
@@ -427,13 +442,19 @@ public class MainActivity extends Activity {
             a.start();
         }
         void reload() {
-            int[] hh = new int[24];
-            int best = -1, bv = 0;
-            for (int h = 0; h < 24; h++) {
-                hh[h] = Store.hour(getContext(), h);
-                if (hh[h] > bv) { bv = hh[h]; best = h; }
+            int bestH = -1, bestD = 0, bv = 0;
+            for (int d = 6; d >= 0; d--) {
+                for (int h = 0; h < 24; h++) {
+                    int v = Store.hourDay(getContext(), d, h);
+                    if (v > 0 && v >= bv) { bv = v; bestH = h; bestD = d; }
+                }
             }
-            peakH = best;
+            peakH = bestH;
+            peakDay = bestD;
+            int[] hh = new int[24];
+            if (bestH >= 0) {
+                for (int h = 0; h < 24; h++) hh[h] = Store.hourDay(getContext(), bestD, h);
+            }
             maxB = 0;
             for (int b = 0; b < 12; b++) {
                 blocks[b] = hh[(6 + 2 * b) % 24] + hh[(7 + 2 * b) % 24];
@@ -457,6 +478,15 @@ public class MainActivity extends Activity {
             p.setColor(TITLE);
             c.drawText("Peak hours", 20 * m, 28 * m, p);
 
+            if (peakH >= 0) {
+                p.setTextAlign(Paint.Align.RIGHT);
+                p.setTypeface(wt(500));
+                p.setTextSize(12 * m);
+                p.setColor(MUTED);
+                c.drawText(Store.dateLabel(peakDay), w - 20 * m, 27.5f * m, p);
+                p.setTextAlign(Paint.Align.LEFT);
+            }
+
             p.setTypeface(wt(600));
             p.setTextSize(29 * m);
             if (peakH >= 0) {
@@ -472,9 +502,9 @@ public class MainActivity extends Activity {
             float x0 = w - 20 * m - 160 * m;
             for (int b = 0; b < 12; b++) {
                 float k = Math.max(0f, Math.min(1f, prog * 1.6f - b * 0.05f));
-                float bh = ((maxB == 0) ? 3 * m : Math.max(3 * m, 50 * m * blocks[b] / maxB)) * k;
+                float bh = ((maxB == 0) ? 3 * m : Math.max(3 * m, 46 * m * blocks[b] / maxB)) * k;
                 float bx = x0 + 13.3f * m * b;
-                RectF r = new RectF(bx, 78 * m - bh, bx + 8 * m, 78 * m);
+                RectF r = new RectF(bx, 82 * m - bh, bx + 8 * m, 82 * m);
                 if (b == pb) {
                     p.setColor(0x59FF0000);
                     p.setMaskFilter(new BlurMaskFilter(12 * m, BlurMaskFilter.Blur.NORMAL));
