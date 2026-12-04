@@ -63,6 +63,22 @@ final class Store {
         sp(c).edit().putLong("flashUntil", t).apply();
     }
 
+    static boolean okArmed(Context c) {
+        return sp(c).getBoolean("okArmed", false);
+    }
+
+    static void setOkArmed(Context c, boolean v) {
+        sp(c).edit().putBoolean("okArmed", v).apply();
+    }
+
+    static long testUntil(Context c) {
+        return sp(c).getLong("testUntil", 0L);
+    }
+
+    static void setTestUntil(Context c, long t) {
+        sp(c).edit().putLong("testUntil", t).apply();
+    }
+
     static long okUntil(Context c) {
         return sp(c).getLong("okUntil", 0L);
     }

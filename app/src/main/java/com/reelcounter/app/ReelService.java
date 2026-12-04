@@ -8,8 +8,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
+import android.graphics.PorterDuff;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -19,10 +21,13 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
+import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
 import android.view.View;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
@@ -40,13 +45,12 @@ import java.util.Set;
 
 public class ReelService extends AccessibilityService {
     private static final String IG = "com.instagram.android";
-    private static final long SESSION_GAP = 10 * 60 * 1000L;
+    private static final long DWELL_MS = 700;                    // a reel counts after 0.7 s on screen
+    private static final long SESSION_GAP = 20 * 60 * 1000L;     // 20 min without a counted reel = new sitting
     private static final long FLASH_WINDOW = 20 * 60 * 1000L;
     private static final long OK_WINDOW = 20 * 60 * 1000L;
+    private static final long TEST_WINDOW = 30 * 60 * 1000L;
     private static final int CREAM = 0xFFF2F0EA;
-    // TRIAL = true shows the caution after 10-14 reels for testing. Final build: false (170-270 reels).
-    private static final boolean TRIAL = true;
-    private static final long DWELL_MS = 1700;
 
     private WindowManager wm;
     private FrameLayout bubble;
@@ -69,11 +73,15 @@ public class ReelService extends AccessibilityService {
     private float dens = 2.6f;
     private int screenW = 1080, screenH = 2400;
 
-    private int sessionCount = 0, sessionLimit = 0, flashAt = -1;
+    // caution target is a daily-total number; the circle itself never restarts
+    private int cautionTotal = -1;
+    private int flashAtTotal = -1;
     private long lastCountMs = 0;
-    private boolean cautionShown = false, flashing = false, flashFresh = false;
-    private boolean flashOn = false;
-    private View popup, blocker, flashView;
+    private boolean flashing = false, flashFresh = false, flashOn = false;
+    private View popup, blocker, flashView, msgView;
+    private SurfaceView flashSurface;
+    private SurfaceHolder flashHolder;
+    private boolean surfaceReady = false, surfaceFailed = false;
     private BroadcastReceiver screenOff;
 
     private static class Cand {
@@ -89,6 +97,9 @@ public class ReelService extends AccessibilityService {
 
     private void noDark(View v) {
         if (Build.VERSION.SDK_INT >= 29) v.setForceDarkAllowed(false);
+        try {
+            View.class.getMethod("setForceInvertColor", boolean.class).invoke(v, false);
+        } catch (Exception ignored) {}
     }
 
     private Typeface wt(int w) {
@@ -105,6 +116,14 @@ public class ReelService extends AccessibilityService {
         v.setIncludeFontPadding(false);
         v.setGravity(Gravity.CENTER);
         return v;
+    }
+
+    private boolean testActive() {
+        return System.currentTimeMillis() < Store.testUntil(this);
+    }
+
+    private int pickGap() {
+        return testActive() ? 10 + rnd.nextInt(5) : 170 + rnd.nextInt(101);
     }
 
     @Override
@@ -143,15 +162,28 @@ public class ReelService extends AccessibilityService {
         bubble.setOnTouchListener(new View.OnTouchListener() {
             int sx, sy;
             float tx, ty;
-            boolean moved;
+            boolean moved, longFired;
+            final Runnable longPress = new Runnable() {
+                public void run() {
+                    if (!moved) {
+                        longFired = true;
+                        toggleTest();
+                    }
+                }
+            };
             public boolean onTouch(View v, MotionEvent e) {
                 switch (e.getAction()) {
                     case MotionEvent.ACTION_DOWN:
                         sx = lp.x; sy = lp.y; tx = e.getRawX(); ty = e.getRawY();
                         moved = false;
+                        longFired = false;
+                        h.postDelayed(longPress, 800);
                         return true;
                     case MotionEvent.ACTION_MOVE:
-                        if (Math.abs(e.getRawX() - tx) > 20 || Math.abs(e.getRawY() - ty) > 20) moved = true;
+                        if (Math.abs(e.getRawX() - tx) > 20 || Math.abs(e.getRawY() - ty) > 20) {
+                            moved = true;
+                            h.removeCallbacks(longPress);
+                        }
                         if (moved) {
                             lp.x = sx + (int) (e.getRawX() - tx);
                             lp.y = sy + (int) (e.getRawY() - ty);
@@ -159,8 +191,10 @@ public class ReelService extends AccessibilityService {
                         }
                         return true;
                     case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        h.removeCallbacks(longPress);
                         if (moved) sp.edit().putInt("x", lp.x).putInt("y", lp.y).apply();
-                        else dumpDebug();
+                        else if (!longFired) dumpDebug();
                         return true;
                 }
                 return false;
@@ -180,12 +214,24 @@ public class ReelService extends AccessibilityService {
         }, 30000);
     }
 
+    // Hidden test switch: long-press the circle. Caution then comes after 10-14 reels for 30 minutes.
+    private void toggleTest() {
+        boolean on = !testActive();
+        Store.setTestUntil(this, on ? System.currentTimeMillis() + TEST_WINDOW : 0L);
+        cautionTotal = Store.get(this, 0) + pickGap();
+        vib(30, 90);
+        Toast.makeText(this, on ? "Test mode ON for 30 min" : "Test mode OFF", Toast.LENGTH_SHORT).show();
+    }
+
     private void rollDay() {
         String today = Store.date(0);
         if (!today.equals(lastDay)) {
             lastDay = today;
             seen.clear();
             pendingSig = null;
+            lastCountMs = 0;
+            cautionTotal = -1;
+            flashAtTotal = -1;
         }
     }
 
@@ -235,6 +281,7 @@ public class ReelService extends AccessibilityService {
     private void hide() {
         stopFlash();
         dismissPopup();
+        pendingSig = null;
         if (shown) {
             try { wm.removeView(bubble); } catch (Exception ignored) {}
             shown = false;
@@ -262,7 +309,7 @@ public class ReelService extends AccessibilityService {
                             checkPending = false;
                             checkReel();
                         }
-                    }, 400);
+                    }, 300);
                 }
             }
         } else if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
@@ -277,7 +324,7 @@ public class ReelService extends AccessibilityService {
         public void run() { checkReel(); }
     };
 
-    // Counts only the reel that is visible on screen, and only after it stayed ~0.7 s.
+    // The reel visible on screen counts once it has stayed 0.7 s. The same reel never counts twice.
     private void checkReel() {
         rollDay();
         AccessibilityNodeInfo root = getRootInActiveWindow();
@@ -291,13 +338,23 @@ public class ReelService extends AccessibilityService {
             pendingSig = sig;
             pendingSince = now;
             h.removeCallbacks(recheck);
-            h.postDelayed(recheck, DWELL_MS + 50);
+            h.postDelayed(recheck, DWELL_MS + 30);
             return;
         }
-        if (now - pendingSince >= DWELL_MS && seen.add(sig)) {
+        if (now - pendingSince < DWELL_MS) return;
+        if (seen.add(sig)) {
             Store.inc(this);
             refresh();
             onReelCounted();
+        }
+        // After OK: for 20 minutes the caution returns on the first reel you stay on, even a reel you saw before.
+        if (Store.okArmed(this) && popup == null) {
+            if (now < Store.okUntil(this)) {
+                Store.setOkArmed(this, false);
+                showCaution();
+            } else {
+                Store.setOkArmed(this, false);
+            }
         }
     }
 
@@ -351,40 +408,23 @@ public class ReelService extends AccessibilityService {
         for (int i = 0; i < n.getChildCount(); i++) walk(n.getChild(i), c, budget, cap);
     }
 
+    // Called once per newly counted reel.
     private void onReelCounted() {
         long now = System.currentTimeMillis();
-        boolean fresh = false;
-        if (now - lastCountMs > SESSION_GAP) {
-            endSession();
-            startSession();
-            fresh = true;
+        int total = Store.get(this, 0);
+        if (now - lastCountMs > SESSION_GAP || cautionTotal < 0) {
+            cautionTotal = (total - 1) + pickGap();
         }
-        sessionCount++;
         lastCountMs = now;
-        if (fresh && now < Store.okUntil(this)) {
-            cautionShown = true;
-            showCaution();
+        if (flashAtTotal > 0 && total >= flashAtTotal) {
+            flashAtTotal = -1;
+            startFlash(true);
             return;
         }
-        if (flashAt > 0 && sessionCount >= flashAt) {
-            flashAt = -1;
-            startFlash(true);
-        } else if (!cautionShown && sessionCount >= sessionLimit) {
-            cautionShown = true;
+        if (cautionTotal > 0 && total >= cautionTotal && popup == null) {
+            cautionTotal = total + pickGap();
             showCaution();
         }
-    }
-
-    private void startSession() {
-        sessionCount = 0;
-        cautionShown = false;
-        flashAt = -1;
-        sessionLimit = TRIAL ? 10 + rnd.nextInt(5) : 170 + rnd.nextInt(101);
-    }
-
-    private void endSession() {
-        if (sessionCount >= 3) Store.addSession(this, sessionCount);
-        sessionCount = 0;
     }
 
     private TextView button(String t, int bg, int fg) {
@@ -434,16 +474,7 @@ public class ReelService extends AccessibilityService {
             bl.animate().alpha(1f).setDuration(200).start();
         } catch (Exception ignored) {}
 
-        LinearLayout box = new LinearLayout(this);
-        noDark(box);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setGravity(Gravity.CENTER_HORIZONTAL);
-        box.setPadding(px(16), px(22), px(16), px(16));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xEB18181E);
-        bg.setCornerRadius(px(26));
-        box.setBackground(bg);
-
+        LinearLayout box = glassBox();
         TextView c = tv("CAUTION", 11, 0x99F2F0EA, 600);
         c.setLetterSpacing(0.14f);
         box.addView(c);
@@ -475,13 +506,15 @@ public class ReelService extends AccessibilityService {
             public void onClick(View v) {
                 dismissPopup();
                 Store.setOkUntil(ReelService.this, 0L);
-                flashAt = sessionCount + 3;
+                Store.setOkArmed(ReelService.this, false);
+                flashAtTotal = Store.get(ReelService.this, 0) + 3;
             }
         });
         ok.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 dismissPopup();
                 Store.setOkUntil(ReelService.this, System.currentTimeMillis() + OK_WINDOW);
+                Store.setOkArmed(ReelService.this, true);
                 lastCountMs = 0;
                 performGlobalAction(GLOBAL_ACTION_HOME);
             }
@@ -506,6 +539,56 @@ public class ReelService extends AccessibilityService {
         vib(35, 100);
     }
 
+    private LinearLayout glassBox() {
+        LinearLayout box = new LinearLayout(this);
+        noDark(box);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setPadding(px(16), px(22), px(16), px(16));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xEB18181E);
+        bg.setCornerRadius(px(26));
+        box.setBackground(bg);
+        return box;
+    }
+
+    // Short message in the middle, same style as the caution card. Shown only if the flash or vibration cannot run.
+    private void showMsg(String title, String sub) {
+        if (msgView != null) return;
+        LinearLayout box = glassBox();
+        box.addView(tv(title, 18, CREAM, 600));
+        TextView s = tv(sub, 13, 0x99F2F0EA, 500);
+        s.setMaxLines(2);
+        LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-2, -2);
+        sl.topMargin = px(6);
+        box.addView(s, sl);
+        box.setPadding(px(16), px(20), px(16), px(20));
+        WindowManager.LayoutParams mp = new WindowManager.LayoutParams(px(208),
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                PixelFormat.TRANSLUCENT);
+        mp.gravity = Gravity.CENTER;
+        try {
+            wm.addView(box, mp);
+            msgView = box;
+            box.setAlpha(0f);
+            box.animate().alpha(1f).setDuration(200).start();
+            final View mv = box;
+            h.postDelayed(new Runnable() {
+                public void run() {
+                    mv.animate().alpha(0f).setDuration(200).withEndAction(new Runnable() {
+                        public void run() {
+                            try { wm.removeView(mv); } catch (Exception ignored) {}
+                            if (msgView == mv) msgView = null;
+                        }
+                    }).start();
+                }
+            }, 3000);
+        } catch (Exception ignored) {}
+    }
+
     private void dismissPopup() {
         final View p = popup, bl = blocker;
         popup = null;
@@ -527,10 +610,11 @@ public class ReelService extends AccessibilityService {
         }
     }
 
-    // Alarm-type vibration, like games use, so the phone's touch-vibration setting does not block it.
-    private void vib(int ms, int amp) {
+    // Alarm-type vibration. Whether Android lets it through when "Use vibration & haptics" is off is up to the phone.
+    private boolean vib(int ms, int amp) {
         try {
             Vibrator v = (Vibrator) getSystemService(VIBRATOR_SERVICE);
+            if (v == null || !v.hasVibrator()) return false;
             AudioAttributes aa = new AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_ALARM)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
@@ -540,7 +624,10 @@ public class ReelService extends AccessibilityService {
             } else {
                 v.vibrate(ms, aa);
             }
-        } catch (Exception ignored) {}
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private final Runnable beginRunnable = new Runnable() {
@@ -560,40 +647,115 @@ public class ReelService extends AccessibilityService {
         h.postDelayed(beginRunnable, 500);
     }
 
+    private void paint(boolean on) {
+        if (flashHolder == null || !surfaceReady) return;
+        Canvas c = null;
+        try {
+            c = flashHolder.lockCanvas();
+            if (c != null) {
+                if (on) c.drawColor(Color.WHITE);
+                else c.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR);
+            }
+        } catch (Exception e) {
+            surfaceFailed = true;
+        } finally {
+            if (c != null) {
+                try { flashHolder.unlockCanvasAndPost(c); } catch (Exception ignored) {}
+            }
+        }
+    }
+
     private final Runnable flashRunnable = new Runnable() {
         public void run() {
-            if (!flashing || flashView == null) return;
+            if (!flashing) return;
             flashOn = !flashOn;
-            flashView.setVisibility(flashOn ? View.VISIBLE : View.INVISIBLE);
+            if (flashSurface != null && !surfaceFailed) {
+                paint(flashOn);
+            } else if (flashView != null) {
+                flashView.setVisibility(flashOn ? View.VISIBLE : View.INVISIBLE);
+            }
             if (flashOn) vib(22, 70);
             h.postDelayed(this, 250);
         }
     };
 
-    private void beginFullFlash() {
-        if (!flashing) return;
-        flashView = new View(this);
-        noDark(flashView);
-        flashView.setBackgroundColor(0xFFFFFFFF);
-        flashView.setVisibility(View.INVISIBLE);
-        WindowManager.LayoutParams fp = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT,
+    private WindowManager.LayoutParams fullScreenParams() {
+        int fw, fh;
+        if (Build.VERSION.SDK_INT >= 30) {
+            Rect b = wm.getMaximumWindowMetrics().getBounds();
+            fw = b.width();
+            fh = b.height();
+        } else {
+            DisplayMetrics m = new DisplayMetrics();
+            wm.getDefaultDisplay().getRealMetrics(m);
+            fw = m.widthPixels;
+            fh = m.heightPixels;
+        }
+        WindowManager.LayoutParams fp = new WindowManager.LayoutParams(fw, fh,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                         | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                PixelFormat.OPAQUE);
+                PixelFormat.TRANSLUCENT);
+        fp.gravity = Gravity.TOP | Gravity.START;
+        fp.x = 0;
+        fp.y = 0;
+        if (Build.VERSION.SDK_INT >= 28) {
+            fp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
+        return fp;
+    }
+
+    // The white is drawn straight onto a SurfaceView, so Android's dark mode cannot invert it.
+    private void beginFullFlash() {
+        if (!flashing) return;
+        surfaceReady = false;
+        surfaceFailed = false;
         try {
-            wm.addView(flashView, fp);
+            flashSurface = new SurfaceView(this);
+            flashSurface.setZOrderOnTop(true);
+            flashSurface.getHolder().setFormat(PixelFormat.TRANSLUCENT);
+            flashSurface.getHolder().addCallback(new SurfaceHolder.Callback() {
+                public void surfaceCreated(SurfaceHolder holder) {
+                    flashHolder = holder;
+                    surfaceReady = true;
+                }
+                public void surfaceChanged(SurfaceHolder holder, int f, int w, int hh) {}
+                public void surfaceDestroyed(SurfaceHolder holder) { surfaceReady = false; }
+            });
+            wm.addView(flashSurface, fullScreenParams());
         } catch (Exception e) {
-            flashView = null;
-            stopFlash();
-            return;
+            flashSurface = null;
+            surfaceFailed = true;
+        }
+        if (flashSurface == null) {
+            flashView = new View(this);
+            noDark(flashView);
+            flashView.setBackgroundColor(0xFFFFFFFF);
+            flashView.setVisibility(View.INVISIBLE);
+            try {
+                wm.addView(flashView, fullScreenParams());
+            } catch (Exception e) {
+                flashView = null;
+                showMsg("Flash blocked", "Android said no. Restart Reel Count.");
+                stopFlash();
+                return;
+            }
         }
         flashOn = false;
         h.post(flashRunnable);
+
+        Vibrator v = (Vibrator) getSystemService(VIBRATOR_SERVICE);
+        boolean hapticsOff = false;
+        try {
+            hapticsOff = Settings.System.getInt(getContentResolver(), "haptic_feedback_enabled", 1) == 0;
+        } catch (Exception ignored) {}
+        if (v == null || !v.hasVibrator()) {
+            showMsg("No buzz", "This phone can't vibrate.");
+        } else if (hapticsOff) {
+            showMsg("Buzz is off", "Turn on vibration & haptics in Settings.");
+        }
     }
 
     // Stops the flash everywhere. The 20 minute window starts when a fresh flash stops.
@@ -602,6 +764,12 @@ public class ReelService extends AccessibilityService {
         flashing = false;
         h.removeCallbacks(beginRunnable);
         h.removeCallbacks(flashRunnable);
+        if (flashSurface != null) {
+            try { wm.removeView(flashSurface); } catch (Exception ignored) {}
+            flashSurface = null;
+            flashHolder = null;
+            surfaceReady = false;
+        }
         if (flashView != null) {
             try { wm.removeView(flashView); } catch (Exception ignored) {}
             flashView = null;
